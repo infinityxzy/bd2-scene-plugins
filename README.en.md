@@ -1,4 +1,4 @@
-﻿# BD2 Scene Plugins
+# BD2 Scene Plugins
 
 Two small BepInEx 5 plugins for **Brown Dust 2** that let you browse and switch scene content **without restarting the game**.
 
@@ -37,8 +37,8 @@ No configuration needed. Requires **BepInEx 5 (x64)** and **BrownDustX**.
 |---|---|
 | `Ctrl + ←` | Previous animation / variant |
 | `Ctrl + →` | Next animation / variant |
-| `Ctrl + ↑` | Next stage (dating scenes only) |
-| `Ctrl + ↓` | Previous stage (dating scenes only) |
+| `Ctrl + ↑` | Previous stage (dating scenes only) |
+| `Ctrl + ↓` | Next stage (dating scenes only) |
 | `Ctrl + Tab` | Dump every spine and animation name in the scene to the log |
 | Left mouse click | Hand control back to the game immediately |
 
@@ -73,10 +73,12 @@ motion_1_…    stage 1 transition (last)
 ```
 
 - `Ctrl + →` walks **within the current stage**: `idle1` → `mix1_1_1` → … → `motion` → back to `idle1`
-- `Ctrl + ↑` jumps to the **first entry of the next stage** (usually `idle2`)
-- `Ctrl + ↓` jumps back to the previous stage
+- `Ctrl + ↓` jumps to the **first entry of the next stage** (usually `idle2`)
+- `Ctrl + ↑` jumps back to the previous stage
 
 Stages are only detected when the skeleton contains numbered actions such as `mix1`, `mix2`. Otherwise `Ctrl + ↑/↓` reports `Not a dating scene`.
+>
+> When the game switches scenes by itself, static layers from the previous scene (pure-digit animations such as `00`) can stay on screen. The plugin detects that change and clears the leftovers; the log shows `cleanup <previous> -> <current>`.
 
 ## Lobby
 

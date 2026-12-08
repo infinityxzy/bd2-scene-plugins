@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.1")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.2")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -44,6 +44,11 @@ namespace BDXVariantProbe
         private static float pinnedUntil;
         private static float nextPinRetry;
         private const float PinSeconds = 3f;
+
+        // remember the last variant per spine, and whether we just reverted on click,
+        // so the next hotkey press continues from where the user was instead of resetting
+        private static readonly Dictionary<int, string> LastPick = new Dictionary<int, string>();
+        private static readonly HashSet<int> Reverted = new HashSet<int>();
 
         internal class Target
         {
@@ -172,6 +177,7 @@ namespace BDXVariantProbe
                 {
                     overridden.State.SetAnimation(0, defaultAnim, defaultLoop);
                     FileLog("revert -> " + defaultAnim);
+                    Reverted.Add(overridden.Id);   // remember that the on-screen animation is no longer ours
                 }
             }
             catch { }
@@ -488,6 +494,8 @@ namespace BDXVariantProbe
             catch { }
 
             ClearStaticOverlays(t, target);
+            LastPick[t.Id] = target;
+            Reverted.Remove(t.Id);
             overridden = t;
 
             pinned = t; pinnedName = target; pinnedLoop = loop;
@@ -515,8 +523,15 @@ namespace BDXVariantProbe
             string current = CurrentOf(t);
             if (current == null) { Toast("No current animation"); return; }
 
+            // after a click we revert to the game animation; keep using the variant the user
+            // was on as the anchor so the next press continues from there
+            string anchor = current;
+            string last;
+            if (Reverted.Contains(t.Id) && LastPick.TryGetValue(t.Id, out last) && last != current)
+                anchor = last;
+
             List<string> all = NamesOf(t);
-            AnimId cur = ParseId(current);
+            AnimId cur = ParseId(anchor);
 
             bool dating = IsDatingLike(all);
             List<string> members;
@@ -525,13 +540,14 @@ namespace BDXVariantProbe
 
             if (members.Count == 0) { Toast("No animation"); return; }
 
-            int idx = members.IndexOf(current);
+            int idx = members.IndexOf(anchor);
+            if (idx < 0) idx = members.IndexOf(current);
             if (idx < 0) idx = 0;
             idx = (idx + dir) % members.Count;
             if (idx < 0) idx += members.Count;
 
             string label = dating ? ("stage " + cur.Stage) : "all";
-            FileLog("cycle cur=" + current + " dating=" + dating + " stage=" + cur.Stage
+            FileLog("cycle cur=" + current + " anchor=" + anchor + " dating=" + dating + " stage=" + cur.Stage
                     + " members=" + members.Count + " pick=" + members[idx]);
 
             try
@@ -551,6 +567,11 @@ namespace BDXVariantProbe
             string current = CurrentOf(t);
             if (current == null) { Toast("No current animation"); return; }
 
+            string anchor = current;
+            string last;
+            if (Reverted.Contains(t.Id) && LastPick.TryGetValue(t.Id, out last) && last != current)
+                anchor = last;
+
             List<string> all = NamesOf(t);
             if (!IsDatingLike(all)) { Toast("Not a dating scene"); return; }
 
@@ -565,7 +586,7 @@ namespace BDXVariantProbe
             stages.Sort();
             if (stages.Count < 2) { Toast("Only one stage"); return; }
 
-            int curStage = ParseId(current).Stage;
+            int curStage = ParseId(anchor).Stage;
             int si = stages.IndexOf(curStage);
             if (si < 0) si = dir > 0 ? -1 : 0;
             si = (si + dir) % stages.Count;

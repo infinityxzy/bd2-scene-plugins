@@ -484,14 +484,15 @@ namespace BDXVariantProbe
         }
 
         // clear slots that the previous static layer added and the current animation does not use
-        private static void ClearSlotsBetween(Target t, string prevName, string curName)
+        private static int ClearSlotsBetween(Target t, string prevName, string curName)
         {
+            int cleared = 0;
             try
             {
                 SkeletonData data = t.Skeleton.Data;
                 Animation prev = data.FindAnimation(prevName);
                 Animation cur = data.FindAnimation(curName);
-                if (prev == null || cur == null) return;
+                if (prev == null || cur == null) return 0;
 
                 HashSet<int> curSlots = AttachmentSlots(cur);
                 foreach (int idx in AttachmentSlots(prev))
@@ -499,9 +500,11 @@ namespace BDXVariantProbe
                     if (curSlots.Contains(idx)) continue;
                     if (idx < 0 || idx >= t.Skeleton.Slots.Count) continue;
                     t.Skeleton.Slots.Items[idx].Attachment = null;
+                    cleared++;
                 }
             }
             catch { }
+            return cleared;
         }
 
         // runs on its own: detect animations the game changed by itself (scene transitions)
@@ -518,10 +521,18 @@ namespace BDXVariantProbe
                 if (cur == null) return;
 
                 string prev;
-                if (LastSeen.TryGetValue(t.Id, out prev) && prev != cur && IsStaticName(prev))
+                if (LastSeen.TryGetValue(t.Id, out prev) && prev != cur)
                 {
-                    ClearSlotsBetween(t, prev, cur);
-                    FileLog("cleanup " + prev + " -> " + cur);
+                    bool prevStatic = IsStaticName(prev);
+                    bool stageChanged = ParseId(prev).Stage != ParseId(cur).Stage;
+
+                    // clear leftovers when leaving a static layer or moving to another stage
+                    if (prevStatic || stageChanged)
+                    {
+                        int cleared = ClearSlotsBetween(t, prev, cur);
+                        FileLog("cleanup " + prev + " -> " + cur + "  slots=" + cleared
+                                + (prevStatic ? " (static)" : " (stage)"));
+                    }
                 }
                 LastSeen[t.Id] = cur;
             }

@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.2")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.3")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -49,6 +49,12 @@ namespace BDXVariantProbe
         // so the next hotkey press continues from where the user was instead of resetting
         private static readonly Dictionary<int, string> LastPick = new Dictionary<int, string>();
         private static readonly HashSet<int> Reverted = new HashSet<int>();
+
+        // passive watcher: the game itself changes animations when a dating scene switches,
+        // and static layers from the previous scene can stay visible. Track what played last.
+        private static readonly Dictionary<int, string> LastSeen = new Dictionary<int, string>();
+        private static float nextWatch;
+        private const float WatchInterval = 0.35f;
 
         internal class Target
         {
@@ -112,6 +118,8 @@ namespace BDXVariantProbe
                     TryApplySavedVariant();
                 }
 
+                WatchAnimations();   // clean static leftovers when the game switches scenes by itself
+
                 if (pinned != null)
                 {
                     if (Time.unscaledTime > pinnedUntil) { pinned = null; pinnedName = null; }
@@ -131,8 +139,8 @@ namespace BDXVariantProbe
 
                 if (Input.GetKeyDown(KeyCode.RightArrow)) Cycle(1);
                 else if (Input.GetKeyDown(KeyCode.LeftArrow)) Cycle(-1);
-                else if (Input.GetKeyDown(KeyCode.UpArrow)) StageJump(1);
-                else if (Input.GetKeyDown(KeyCode.DownArrow)) StageJump(-1);
+                else if (Input.GetKeyDown(KeyCode.UpArrow)) StageJump(-1);
+                else if (Input.GetKeyDown(KeyCode.DownArrow)) StageJump(1);
                 else if (Input.GetKeyDown(KeyCode.Tab)) LogAll();
             }
             catch (Exception e) { L.LogError("[Probe] update error: " + e); }
@@ -471,6 +479,51 @@ namespace BDXVariantProbe
                         slot.Attachment = null;
                     }
                 }
+            }
+            catch { }
+        }
+
+        // clear slots that the previous static layer added and the current animation does not use
+        private static void ClearSlotsBetween(Target t, string prevName, string curName)
+        {
+            try
+            {
+                SkeletonData data = t.Skeleton.Data;
+                Animation prev = data.FindAnimation(prevName);
+                Animation cur = data.FindAnimation(curName);
+                if (prev == null || cur == null) return;
+
+                HashSet<int> curSlots = AttachmentSlots(cur);
+                foreach (int idx in AttachmentSlots(prev))
+                {
+                    if (curSlots.Contains(idx)) continue;
+                    if (idx < 0 || idx >= t.Skeleton.Slots.Count) continue;
+                    t.Skeleton.Slots.Items[idx].Attachment = null;
+                }
+            }
+            catch { }
+        }
+
+        // runs on its own: detect animations the game changed by itself (scene transitions)
+        private static void WatchAnimations()
+        {
+            try
+            {
+                if (Time.unscaledTime < nextWatch) return;
+                nextWatch = Time.unscaledTime + WatchInterval;
+
+                Target t = Pick();
+                if (t == null) return;
+                string cur = CurrentOf(t);
+                if (cur == null) return;
+
+                string prev;
+                if (LastSeen.TryGetValue(t.Id, out prev) && prev != cur && IsStaticName(prev))
+                {
+                    ClearSlotsBetween(t, prev, cur);
+                    FileLog("cleanup " + prev + " -> " + cur);
+                }
+                LastSeen[t.Id] = cur;
             }
             catch { }
         }

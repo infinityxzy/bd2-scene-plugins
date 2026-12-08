@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.0")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.1")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -418,6 +418,57 @@ namespace BDXVariantProbe
             return res;
         }
 
+        private static bool IsStaticName(string n)
+        {
+            if (string.IsNullOrEmpty(n)) return false;
+            for (int i = 0; i < n.Length; i++) if (!char.IsDigit(n[i])) return false;
+            return true;
+        }
+
+        private static HashSet<int> AttachmentSlots(Animation a)
+        {
+            HashSet<int> set = new HashSet<int>();
+            if (a == null) return set;
+            try
+            {
+                for (int i = 0; i < a.Timelines.Count; i++)
+                {
+                    AttachmentTimeline at = a.Timelines.Items[i] as AttachmentTimeline;
+                    if (at != null) set.Add(at.SlotIndex);
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        // static layers (pure digit animations such as "00") keep their attachments after
+        // switching away, so they cover the live scene. Clear the slots they own unless the
+        // target animation uses them as well.
+        private static void ClearStaticOverlays(Target t, string targetName)
+        {
+            try
+            {
+                SkeletonData data = t.Skeleton.Data;
+                Animation tgt = data.FindAnimation(targetName);
+                HashSet<int> tgtSlots = AttachmentSlots(tgt);
+
+                for (int i = 0; i < data.Animations.Count; i++)
+                {
+                    Animation a = data.Animations.Items[i];
+                    if (!IsStaticName(a.Name)) continue;
+
+                    foreach (int idx in AttachmentSlots(a))
+                    {
+                        if (tgtSlots.Contains(idx)) continue;
+                        if (idx < 0 || idx >= t.Skeleton.Slots.Count) continue;
+                        Slot slot = t.Skeleton.Slots.Items[idx];
+                        slot.Attachment = null;
+                    }
+                }
+            }
+            catch { }
+        }
+
         private static void Apply(Target t, string from, string target, bool loop, string suffix, bool remember)
         {
             if (overridden == null || overridden.Id != t.Id)
@@ -425,7 +476,18 @@ namespace BDXVariantProbe
                 defaultAnim = from;
                 defaultLoop = loop;
             }
-            t.State.SetAnimation(0, target, loop);
+
+            try
+            {
+                t.State.ClearTracks();
+                t.Skeleton.SetToSetupPose();
+                t.State.SetAnimation(0, target, loop);
+                t.State.Apply(t.Skeleton);
+                t.Skeleton.Update(0f);
+            }
+            catch { }
+
+            ClearStaticOverlays(t, target);
             overridden = t;
 
             pinned = t; pinnedName = target; pinnedLoop = loop;

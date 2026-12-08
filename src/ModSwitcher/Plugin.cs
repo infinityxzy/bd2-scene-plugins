@@ -302,8 +302,8 @@ namespace BDXModSwap
                 bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
                 if (!ctrl || !shift) return;
 
-                if (Input.GetKeyDown(KeyCode.UpArrow)) Switch(1);
-                else if (Input.GetKeyDown(KeyCode.DownArrow)) Switch(-1);
+                if (Input.GetKeyDown(KeyCode.UpArrow)) Switch(-1);
+                else if (Input.GetKeyDown(KeyCode.DownArrow)) Switch(1);
                 else if (Input.GetKeyDown(KeyCode.Tab)) DumpCurrent();
             }
             catch (Exception e) { L.LogError("[Swap] update error: " + e); }

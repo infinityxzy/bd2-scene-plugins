@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.3")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.4")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -118,20 +118,7 @@ namespace BDXVariantProbe
                     TryApplySavedVariant();
                 }
 
-                WatchAnimations();   // clean static leftovers when the game switches scenes by itself
 
-                if (pinned != null)
-                {
-                    if (Time.unscaledTime > pinnedUntil) { pinned = null; pinnedName = null; }
-                    else if (Time.unscaledTime > nextPinRetry)
-                    {
-                        nextPinRetry = Time.unscaledTime + 0.2f;
-                        if (CurrentOf(pinned) != pinnedName)
-                        {
-                            try { pinned.State.SetAnimation(0, pinnedName, pinnedLoop); } catch { }
-                        }
-                    }
-                }
 
                 bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
                 bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
@@ -246,7 +233,25 @@ namespace BDXVariantProbe
             return sb.ToString();
         }
 
+        private static readonly Dictionary<int, List<string>> NameCache = new Dictionary<int, List<string>>();
+
         private static List<string> NamesOf(Target t)
+        {
+            List<string> cached;
+            if (NameCache.TryGetValue(t.Id, out cached)) return cached;
+
+            List<string> names = new List<string>();
+            try
+            {
+                ExposedList<Animation> anims = t.Skeleton.Data.Animations;
+                for (int i = 0; i < anims.Count; i++) names.Add(anims.Items[i].Name);
+            }
+            catch { }
+            NameCache[t.Id] = names;
+            return names;
+        }
+
+        private static List<string> NamesOfOld(Target t)
         {
             List<string> names = new List<string>();
             try
@@ -505,29 +510,6 @@ namespace BDXVariantProbe
         }
 
         // runs on its own: detect animations the game changed by itself (scene transitions)
-        private static void WatchAnimations()
-        {
-            try
-            {
-                if (Time.unscaledTime < nextWatch) return;
-                nextWatch = Time.unscaledTime + WatchInterval;
-
-                Target t = Pick();
-                if (t == null) return;
-                string cur = CurrentOf(t);
-                if (cur == null) return;
-
-                string prev;
-                if (LastSeen.TryGetValue(t.Id, out prev) && prev != cur && IsStaticName(prev))
-                {
-                    ClearSlotsBetween(t, prev, cur);
-                    FileLog("cleanup " + prev + " -> " + cur);
-                }
-                LastSeen[t.Id] = cur;
-            }
-            catch { }
-        }
-
         private static void Apply(Target t, string from, string target, bool loop, string suffix, bool remember)
         {
             if (overridden == null || overridden.Id != t.Id)

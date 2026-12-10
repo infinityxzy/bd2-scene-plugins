@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.4")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.5")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -47,6 +47,9 @@ namespace BDXVariantProbe
 
         // remember the last variant per spine, and whether we just reverted on click,
         // so the next hotkey press continues from where the user was instead of resetting
+        private static float playSpeed = 1f;
+        private static bool paused;
+
         private static readonly Dictionary<int, string> LastPick = new Dictionary<int, string>();
         private static readonly HashSet<int> Reverted = new HashSet<int>();
 
@@ -122,6 +125,26 @@ namespace BDXVariantProbe
 
                 bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
                 bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+
+                // playback control: Ctrl+Space pause, Ctrl+1..5 speed up, Shift+1..5 slow down
+                if (ctrl && !shift)
+                {
+                    if (Input.GetKeyDown(KeyCode.Space)) { paused = !paused; ApplySpeed(); return; }
+                    for (int d = 1; d <= 5; d++)
+                    {
+                        if (Input.GetKeyDown(KeyCode.Alpha0 + d) || Input.GetKeyDown(KeyCode.Keypad0 + d))
+                        { playSpeed = d; paused = false; ApplySpeed(); return; }
+                    }
+                }
+                else if (shift && !ctrl)
+                {
+                    for (int d = 1; d <= 5; d++)
+                    {
+                        if (Input.GetKeyDown(KeyCode.Alpha0 + d) || Input.GetKeyDown(KeyCode.Keypad0 + d))
+                        { playSpeed = 1f / d; paused = false; ApplySpeed(); return; }
+                    }
+                }
+
                 if (!ctrl || shift) return;
 
                 if (Input.GetKeyDown(KeyCode.RightArrow)) Cycle(1);
@@ -510,6 +533,16 @@ namespace BDXVariantProbe
         }
 
         // runs on its own: detect animations the game changed by itself (scene transitions)
+        private static void ApplySpeed()
+        {
+            Target t = Pick();
+            if (t == null) { Toast("No spine found"); return; }
+            try { t.State.TimeScale = paused ? 0f : playSpeed; } catch { }
+            string msg = paused ? "Paused" : ("Speed x" + playSpeed.ToString("0.0"));
+            Toast(msg);
+            FileLog("speed " + (paused ? "paused" : playSpeed.ToString("0.0")));
+        }
+
         private static void Apply(Target t, string from, string target, bool loop, string suffix, bool remember)
         {
             if (overridden == null || overridden.Id != t.Id)

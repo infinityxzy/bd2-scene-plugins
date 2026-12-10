@@ -39,6 +39,9 @@ No configuration needed. Requires **BepInEx 5 (x64)** and **BrownDustX**.
 | `Ctrl + →` | Next animation / variant |
 | `Ctrl + ↑` | Previous stage (dating scenes only) |
 | `Ctrl + ↓` | Next stage (dating scenes only) |
+| `Ctrl + Space` | Pause / resume playback |
+| `Ctrl + 1~5` | Speed up, digit is the multiplier (1x to 5x) |
+| `Shift + 1~5` | Slow down, digit is the divisor (1/1 to 1/5) |
 | `Ctrl + Tab` | Dump every spine and animation name in the scene to the log |
 | Left mouse click | Hand control back to the game immediately |
 

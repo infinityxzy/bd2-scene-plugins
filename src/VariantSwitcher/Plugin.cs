@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.7")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.8")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -40,6 +40,9 @@ namespace BDXVariantProbe
         private const float ToastFade = 0.35f;
 
         private static Target overridden;
+        private static Component pinnedComp;      // the spine we just switched, keep our choice for a moment
+        private static string pinnedName;
+        private static float pinnedUntil;
         private static string defaultAnim;
         private static bool defaultLoop = true;
 
@@ -189,6 +192,21 @@ namespace BDXVariantProbe
             try
             {
                 if (overridden != null && Input.GetMouseButtonDown(0)) RevertToDefault();
+
+                // the game re-applies its own animation right after we change it, so hold ours briefly
+                if (pinnedComp != null)
+                {
+                    if (Time.unscaledTime > pinnedUntil) { pinnedComp = null; pinnedName = null; }
+                    else
+                    {
+                        Target p = Make(pinnedComp);
+                        if (p == null) { pinnedComp = null; pinnedName = null; }
+                        else if (CurrentOf(p) != pinnedName)
+                        {
+                            try { p.State.SetAnimation(0, pinnedName, true); } catch { }
+                        }
+                    }
+                }
 
                 bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
                 bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
@@ -374,6 +392,7 @@ namespace BDXVariantProbe
 
         private static void RevertToDefault()
         {
+            pinnedComp = null; pinnedName = null;   // release the hold first
             try
             {
                 if (overridden != null && defaultAnim != null)
@@ -403,6 +422,10 @@ namespace BDXVariantProbe
             LastPick[t.Id] = target;
             Reverted.Remove(t.Id);
             overridden = t;
+
+            pinnedComp = t.comp;
+            pinnedName = target;
+            pinnedUntil = Time.unscaledTime + 99999f;   // keep it until the user clicks
 
             if (remember && !string.IsNullOrEmpty(t.AssetName))
             {

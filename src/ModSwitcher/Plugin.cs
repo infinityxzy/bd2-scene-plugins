@@ -46,6 +46,7 @@ namespace BDXModSwap
         private void Awake()
         {
             L = Logger;
+            inst = this;
             try { Harmony.CreateAndPatchAll(typeof(SwapPatches)); }
             catch (Exception e) { L.LogError("[Swap] patch failed: " + e); }
             modsDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods");
@@ -407,6 +408,10 @@ namespace BDXModSwap
         // The old version re-added the folder and rebuilt the skeleton immediately. That ran on
         // the main thread and could hang the game while a scene was loading, so now we only drop
         // the cached entries; the new mod is picked up the next time the asset is loaded.
+        private static ModSwapPlugin inst;
+        private static Component pendingComp;
+        private static string pendingAsset;
+
         private static void HotRefresh(string assetKey, string newFolderName)
         {
             try
@@ -421,12 +426,62 @@ namespace BDXModSwap
                 ClearCacheEntry(mm, "LoadedModsData", cacheKey);
                 ClearCacheEntry(mm, "PreparedModsData", cacheKey);
 
-                RingLog("cache cleared, re-enter the scene to see it: " + assetKey);
+                MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (add != null)
+                {
+                    string folder = Path.Combine(modsDir, newFolderName);
+                    if (Directory.Exists(folder))
+                        add.Invoke(null, new object[] { folder, new List<string>(), new List<string>(), false });
+                }
+
+                pendingComp = lastGraphic != null ? (Component)lastGraphic : (Component)lastAnimation;
+                pendingAsset = assetKey;
+                if (inst != null && pendingComp != null) inst.StartCoroutine(RebuildCo());
+
+                RingLog("switched: " + assetKey + " -> " + newFolderName);
             }
             catch (Exception e)
             {
                 L.LogError("[Swap] refresh failed: " + e);
                 RingLog("refresh failed: " + e.Message);
+            }
+        }
+
+        private static IEnumerator RebuildCo()
+        {
+            yield return new WaitForEndOfFrame();
+            yield return new WaitForEndOfFrame();
+
+            Component comp = pendingComp;
+            pendingComp = null;
+            if (comp == null) yield break;
+
+            try
+            {
+                SkeletonDataAsset sda = null;
+                SkeletonGraphic g = comp as SkeletonGraphic;
+                SkeletonAnimation a = comp as SkeletonAnimation;
+                if (g != null) sda = g.skeletonDataAsset;
+                else if (a != null) sda = a.skeletonDataAsset;
+                if (sda == null) { RingLog("rebuild skipped: no asset"); yield break; }
+
+                Type sr = FindType("BrownDustX.HarmonyPatches.SpineReplacer");
+                if (sr != null)
+                {
+                    MethodInfo rep = sr.GetMethod("ReplaceSpineData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (rep != null) rep.Invoke(null, new object[] { sda, comp.gameObject });
+                }
+
+                sda.Clear();
+                if (g != null) g.Initialize(true);
+                else if (a != null) a.Initialize(true);
+
+                RingLog("rebuild ok: " + pendingAsset);
+            }
+            catch (Exception e)
+            {
+                L.LogError("[Swap] rebuild failed: " + e);
+                RingLog("rebuild failed: " + e.Message);
             }
         }
 

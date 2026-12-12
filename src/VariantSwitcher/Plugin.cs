@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.6")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.7")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -571,26 +571,6 @@ namespace BDXVariantProbe
             catch { }
         }
 
-        internal void ApplySavedLater(string assetName)
-        {
-            StartCoroutine(ApplySavedCo(assetName));
-        }
-
-        private IEnumerator ApplySavedCo(string assetName)
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                yield return new WaitForSecondsRealtime(0.35f);
-                string want;
-                if (!Saved.TryGetValue(assetName, out want)) yield break;
-                Target t = Pick();
-                if (t == null || t.AssetName != assetName) continue;
-                if (CurrentOf(t) == want) yield break;
-                try { t.State.SetAnimation(0, want, true); FileLog("auto-apply " + assetName + " -> " + want); } catch { }
-                yield break;
-            }
-        }
-
         internal static bool HasSaved(string assetName)
         {
             return !string.IsNullOrEmpty(assetName) && Saved.ContainsKey(assetName);
@@ -608,7 +588,6 @@ namespace BDXVariantProbe
                 if (__instance == null) return;
                 ProbePlugin.Register(__instance);
                 string key = __instance.skeletonDataAsset != null ? __instance.skeletonDataAsset.name : null;
-                if (ProbePlugin.HasSaved(key) && ProbePlugin.Instance != null) ProbePlugin.Instance.ApplySavedLater(key);
             }
             catch { }
         }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.8")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.9")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -40,7 +40,8 @@ namespace BDXVariantProbe
         private const float ToastFade = 0.35f;
 
         private static Target overridden;
-        private static Component pinnedComp;      // the spine we just switched, keep our choice for a moment
+        private static Target pinnedTarget;       // the spine we just switched, keep our choice for a moment
+        private static float nextHoldCheck;
         private static string pinnedName;
         private static float pinnedUntil;
         private static string defaultAnim;
@@ -69,6 +70,22 @@ namespace BDXVariantProbe
         }
 
         // ---------- registration ----------
+
+        internal static void Unregister(Component c)
+        {
+            try
+            {
+                if (c == null) return;
+                int id = c.GetInstanceID();
+                Spines.Remove(c);
+                NameCache.Remove(id);
+                LastPick.Remove(id);
+                Reverted.Remove(id);
+                if (pinnedTarget != null && pinnedTarget.comp == c) { pinnedTarget = null; pinnedName = null; }
+                if (overridden != null && overridden.comp == c) { overridden = null; defaultAnim = null; }
+            }
+            catch { }
+        }
 
         internal static void Register(Component c)
         {
@@ -193,14 +210,17 @@ namespace BDXVariantProbe
             {
                 if (overridden != null && Input.GetMouseButtonDown(0)) RevertToDefault();
 
-                // the game re-applies its own animation right after we change it, so hold ours briefly
-                if (pinnedComp != null)
+                // hold our animation, but never fight the game more than a few times per second:
+                // calling SetAnimation every frame allocates a TrackEntry each time and causes GC hitches
+                if (pinnedTarget != null && Time.unscaledTime >= nextHoldCheck)
                 {
-                    if (Time.unscaledTime > pinnedUntil) { pinnedComp = null; pinnedName = null; }
+                    nextHoldCheck = Time.unscaledTime + 0.15f;
+                    if (Time.unscaledTime > pinnedUntil) pinnedTarget = null;
+                    else if (pinnedTarget.comp == null) pinnedTarget = null;
                     else
                     {
-                        Target p = Make(pinnedComp);
-                        if (p == null) { pinnedComp = null; pinnedName = null; }
+                        Target p = Make(pinnedTarget.comp);
+                        if (p == null) pinnedTarget = null;
                         else if (CurrentOf(p) != pinnedName)
                         {
                             try { p.State.SetAnimation(0, pinnedName, true); } catch { }
@@ -392,7 +412,7 @@ namespace BDXVariantProbe
 
         private static void RevertToDefault()
         {
-            pinnedComp = null; pinnedName = null;   // release the hold first
+            pinnedTarget = null; pinnedName = null;   // release the hold first
             try
             {
                 if (overridden != null && defaultAnim != null)
@@ -423,7 +443,7 @@ namespace BDXVariantProbe
             Reverted.Remove(t.Id);
             overridden = t;
 
-            pinnedComp = t.comp;
+            pinnedTarget = t;
             pinnedName = target;
             pinnedUntil = Time.unscaledTime + 99999f;   // keep it until the user clicks
 
@@ -606,12 +626,7 @@ namespace BDXVariantProbe
         [HarmonyPostfix]
         public static void GraphicInit(SkeletonGraphic __instance)
         {
-            try
-            {
-                if (__instance == null) return;
-                ProbePlugin.Register(__instance);
-                string key = __instance.skeletonDataAsset != null ? __instance.skeletonDataAsset.name : null;
-            }
+            try { if (__instance != null) ProbePlugin.Register(__instance); }
             catch { }
         }
 
@@ -619,7 +634,26 @@ namespace BDXVariantProbe
         [HarmonyPostfix]
         public static void AnimationInit(SkeletonAnimation __instance)
         {
-            try { if (__instance != null) ProbePlugin.Register(__instance); } catch { }
+            try { if (__instance != null) ProbePlugin.Register(__instance); }
+            catch { }
+        }
+
+        // release references when a spine is destroyed, otherwise its skeleton data stays
+        // alive for the rest of the session and makes every Unity asset cleanup slower
+        [HarmonyPatch(typeof(SkeletonGraphic), "OnDestroy")]
+        [HarmonyPrefix]
+        public static void GraphicDestroy(SkeletonGraphic __instance)
+        {
+            try { ProbePlugin.Unregister(__instance); }
+            catch { }
+        }
+
+        [HarmonyPatch(typeof(SkeletonAnimation), "OnDestroy")]
+        [HarmonyPrefix]
+        public static void AnimationDestroy(SkeletonAnimation __instance)
+        {
+            try { ProbePlugin.Unregister(__instance); }
+            catch { }
         }
     }
 }

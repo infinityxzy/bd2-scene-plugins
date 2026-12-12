@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -46,6 +46,8 @@ namespace BDXModSwap
         private void Awake()
         {
             L = Logger;
+            try { Harmony.CreateAndPatchAll(typeof(SwapPatches)); }
+            catch (Exception e) { L.LogError("[Swap] patch failed: " + e); }
             modsDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods");
             disabledDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods_disabled");
             statePath = Path.Combine(Paths.BepInExRootPath, "BDXModSwap.state.txt");
@@ -238,56 +240,46 @@ namespace BDXModSwap
         private static SkeletonGraphic lastGraphic;
         private static SkeletonAnimation lastAnimation;
 
+        // spines register themselves when initialised; no scene scanning
+        private static readonly List<Component> Spines = new List<Component>();
+
+        internal static void Register(Component c)
+        {
+            try { if (c != null && !Spines.Contains(c)) Spines.Add(c); }
+            catch { }
+        }
+
         private static string CurrentAssetKey()
         {
-            // gather every visible spine, then prefer the one we can actually switch
-            // (i.e. the asset that has the most mod candidates in the index)
-            List<string> keys = new List<string>();
-            List<int> scores = new List<int>();
-            List<Component> comps = new List<Component>();
-
-            SkeletonGraphic[] gs = UnityEngine.Object.FindObjectsOfType<SkeletonGraphic>();
-            foreach (SkeletonGraphic g in gs)
-            {
-                if (g == null || g.skeletonDataAsset == null) continue;
-                keys.Add(NormalizeKey(g.skeletonDataAsset.name));
-                scores.Add(Score(g));
-                comps.Add(g);
-            }
-
-            SkeletonAnimation[] sa = UnityEngine.Object.FindObjectsOfType<SkeletonAnimation>();
-            foreach (SkeletonAnimation a in sa)
-            {
-                if (a == null || a.skeletonDataAsset == null) continue;
-                keys.Add(NormalizeKey(a.skeletonDataAsset.name));
-                scores.Add(Score(a));
-                comps.Add(a);
-            }
-
+            // prefer the visible spine whose asset has the most mod candidates
             string best = null;
-            int bestCand = -1, bestScore = -1, bestIdx = -1;
-            for (int i = 0; i < keys.Count; i++)
-            {
-                int cand = 0;
-                List<Entry> list;
-                if (keys[i] != null && Index.TryGetValue(keys[i], out list)) cand = list.Count;
-
-                if (cand > bestCand || (cand == bestCand && scores[i] > bestScore))
-                {
-                    bestCand = cand;
-                    bestScore = scores[i];
-                    best = keys[i];
-                    bestIdx = i;
-                }
-            }
-
+            int bestCand = -1, bestScore = -1;
             lastGraphic = null;
             lastAnimation = null;
-            if (bestIdx >= 0)
+
+            for (int i = Spines.Count - 1; i >= 0; i--)
             {
-                SkeletonGraphic g2 = comps[bestIdx] as SkeletonGraphic;
-                if (g2 != null) lastGraphic = g2;
-                else lastAnimation = comps[bestIdx] as SkeletonAnimation;
+                Component c = Spines[i];
+                if (c == null) { Spines.RemoveAt(i); continue; }
+
+                SkeletonDataAsset sda = null;
+                SkeletonGraphic g = c as SkeletonGraphic;
+                SkeletonAnimation a = c as SkeletonAnimation;
+                if (g != null) sda = g.skeletonDataAsset;
+                else if (a != null) sda = a.skeletonDataAsset;
+                if (sda == null) continue;
+
+                string key = NormalizeKey(sda.name);
+                int cand = 0;
+                List<Entry> list;
+                if (key != null && Index.TryGetValue(key, out list)) cand = list.Count;
+                int sc = Score(c);
+
+                if (cand > bestCand || (cand == bestCand && sc > bestScore))
+                {
+                    bestCand = cand; bestScore = sc; best = key;
+                    lastGraphic = g; lastAnimation = a;
+                }
             }
             return best;
         }
@@ -412,12 +404,14 @@ namespace BDXModSwap
             catch { }
         }
 
+        // The old version re-added the folder and rebuilt the skeleton immediately. That ran on
+        // the main thread and could hang the game while a scene was loading, so now we only drop
+        // the cached entries; the new mod is picked up the next time the asset is loaded.
         private static void HotRefresh(string assetKey, string newFolderName)
         {
             try
             {
                 Type mm = FindType("BrownDustX.ModManager");
-                Type sr = FindType("BrownDustX.HarmonyPatches.SpineReplacer");
                 if (mm == null) { L.LogWarning("[Swap] ModManager type not found"); return; }
 
                 string cacheKey = assetKey.ToLowerInvariant();
@@ -427,40 +421,12 @@ namespace BDXModSwap
                 ClearCacheEntry(mm, "LoadedModsData", cacheKey);
                 ClearCacheEntry(mm, "PreparedModsData", cacheKey);
 
-                MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (add != null)
-                {
-                    string folder = Path.Combine(modsDir, newFolderName);
-                    add.Invoke(null, new object[] { folder, new List<string>(), new List<string>(), false });
-                }
-
-                SkeletonDataAsset sda = null;
-                if (lastGraphic != null) sda = lastGraphic.skeletonDataAsset;
-                else if (lastAnimation != null) sda = lastAnimation.skeletonDataAsset;
-                if (sda == null) { L.LogWarning("[Swap] no skeletonDataAsset for refresh"); return; }
-
-                if (sr != null)
-                {
-                    MethodInfo rep = sr.GetMethod("ReplaceSpineData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (rep != null)
-                    {
-                        object owner = null;
-                        if (lastGraphic != null) owner = lastGraphic.gameObject;
-                        else if (lastAnimation != null) owner = lastAnimation.gameObject;
-                        rep.Invoke(null, new object[] { sda, owner });
-                    }
-                }
-
-                sda.Clear();
-                if (lastGraphic != null) lastGraphic.Initialize(true);
-                else if (lastAnimation != null) lastAnimation.Initialize(true);
-
-                RingLog("hot refresh ok: " + assetKey);
+                RingLog("cache cleared, re-enter the scene to see it: " + assetKey);
             }
             catch (Exception e)
             {
-                L.LogError("[Swap] hot refresh failed: " + e);
-                RingLog("hot refresh failed: " + e.Message);
+                L.LogError("[Swap] refresh failed: " + e);
+                RingLog("refresh failed: " + e.Message);
             }
         }
 
@@ -563,6 +529,23 @@ namespace BDXModSwap
                 GUI.color = old;
             }
             catch { }
+        }
+    }
+
+    public static class SwapPatches
+    {
+        [HarmonyPatch(typeof(SkeletonGraphic), "Initialize")]
+        [HarmonyPostfix]
+        public static void GraphicInit(SkeletonGraphic __instance)
+        {
+            try { ModSwapPlugin.Register(__instance); } catch { }
+        }
+
+        [HarmonyPatch(typeof(SkeletonAnimation), "Initialize")]
+        [HarmonyPostfix]
+        public static void AnimationInit(SkeletonAnimation __instance)
+        {
+            try { ModSwapPlugin.Register(__instance); } catch { }
         }
     }
 }

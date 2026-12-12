@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -243,6 +243,19 @@ namespace BDXModSwap
 
         // spines register themselves when initialised; no scene scanning
         private static readonly List<Component> Spines = new List<Component>();
+
+        internal static void Unregister(Component c)
+        {
+            try
+            {
+                if (c == null) return;
+                Spines.Remove(c);
+                if (lastGraphic != null && (Component)lastGraphic == c) lastGraphic = null;
+                if (lastAnimation != null && (Component)lastAnimation == c) lastAnimation = null;
+                if (pendingComp == c) pendingComp = null;
+            }
+            catch { }
+        }
 
         internal static void Register(Component c)
         {
@@ -601,6 +614,21 @@ namespace BDXModSwap
         public static void AnimationInit(SkeletonAnimation __instance)
         {
             try { ModSwapPlugin.Register(__instance); } catch { }
+        }
+
+        // drop our references when a spine goes away so its assets can be unloaded
+        [HarmonyPatch(typeof(SkeletonGraphic), "OnDestroy")]
+        [HarmonyPrefix]
+        public static void GraphicDestroy(SkeletonGraphic __instance)
+        {
+            try { ModSwapPlugin.Unregister(__instance); } catch { }
+        }
+
+        [HarmonyPatch(typeof(SkeletonAnimation), "OnDestroy")]
+        [HarmonyPrefix]
+        public static void AnimationDestroy(SkeletonAnimation __instance)
+        {
+            try { ModSwapPlugin.Unregister(__instance); } catch { }
         }
     }
 }

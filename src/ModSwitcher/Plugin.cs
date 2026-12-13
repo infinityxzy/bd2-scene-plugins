@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.0")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.1")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -47,7 +47,7 @@ namespace BDXModSwap
         {
             L = Logger;
             inst = this;
-            try { Harmony.CreateAndPatchAll(typeof(SwapPatches)); }
+            try { SwapPatches.Apply(); }
             catch (Exception e) { L.LogError("[Swap] patch failed: " + e); }
             modsDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods");
             disabledDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods_disabled");
@@ -602,30 +602,55 @@ namespace BDXModSwap
 
     public static class SwapPatches
     {
-        [HarmonyPatch(typeof(SkeletonGraphic), "Initialize")]
-        [HarmonyPostfix]
+        internal static void Apply()
+        {
+            Harmony h = new Harmony("dsh.bdx.modswap.patches");
+            Patch(h, typeof(SkeletonGraphic), "Initialize", "GraphicInit", true);
+            Patch(h, typeof(SkeletonAnimation), "Initialize", "AnimationInit", true);
+            Patch(h, typeof(SkeletonGraphic), "OnDestroy", "GraphicDestroy", false);
+            Patch(h, typeof(SkeletonAnimation), "OnDestroy", "AnimationDestroy", false);
+        }
+
+        private static void Patch(Harmony h, Type type, string target, string patchName, bool postfix)
+        {
+            try
+            {
+                MethodInfo mi = null;
+                MethodInfo[] all = type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i].Name == target && !all[i].IsAbstract) { mi = all[i]; break; }
+                }
+                if (mi == null) return;
+
+                MethodInfo pm = typeof(SwapPatches).GetMethod(patchName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pm == null) return;
+
+                HarmonyMethod hm = new HarmonyMethod(pm);
+                if (postfix) h.Patch(mi, postfix: hm);
+                else h.Patch(mi, prefix: hm);
+            }
+            catch (Exception e)
+            {
+                if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogWarning("[Swap] patch " + target + " skipped: " + e.Message);
+            }
+        }
+
         public static void GraphicInit(SkeletonGraphic __instance)
         {
             try { ModSwapPlugin.Register(__instance); } catch { }
         }
 
-        [HarmonyPatch(typeof(SkeletonAnimation), "Initialize")]
-        [HarmonyPostfix]
         public static void AnimationInit(SkeletonAnimation __instance)
         {
             try { ModSwapPlugin.Register(__instance); } catch { }
         }
 
-        // drop our references when a spine goes away so its assets can be unloaded
-        [HarmonyPatch(typeof(SkeletonGraphic), "OnDestroy")]
-        [HarmonyPrefix]
         public static void GraphicDestroy(SkeletonGraphic __instance)
         {
             try { ModSwapPlugin.Unregister(__instance); } catch { }
         }
 
-        [HarmonyPatch(typeof(SkeletonAnimation), "OnDestroy")]
-        [HarmonyPrefix]
         public static void AnimationDestroy(SkeletonAnimation __instance)
         {
             try { ModSwapPlugin.Unregister(__instance); } catch { }

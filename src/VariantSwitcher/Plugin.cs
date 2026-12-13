@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using BepInEx;
 using BepInEx.Logging;
@@ -12,7 +13,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.9")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.10")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -64,7 +65,7 @@ namespace BDXVariantProbe
             statePath = Path.Combine(BepInEx.Paths.BepInExRootPath, "BDXVariantProbe.state.txt");
             ringPath = Path.Combine(BepInEx.Paths.BepInExRootPath, "BDXVariantProbe.log");
             LoadState();
-            try { Harmony.CreateAndPatchAll(typeof(ProbePatches)); }
+            try { ProbePatches.Apply(); }
             catch (Exception e) { L.LogError("[Probe] patch failed: " + e); }
             L.LogInfo("[Probe] ready (no scanning)");
         }
@@ -622,38 +623,59 @@ namespace BDXVariantProbe
 
     public static class ProbePatches
     {
-        [HarmonyPatch(typeof(SkeletonGraphic), "Initialize")]
-        [HarmonyPostfix]
+        // patch each method on its own: one missing method must not kill the rest
+        internal static void Apply()
+        {
+            Harmony h = new Harmony("dsh.bdx.variantprobe.patches");
+            Patch(h, typeof(SkeletonGraphic), "Initialize", "GraphicInit", true);
+            Patch(h, typeof(SkeletonAnimation), "Initialize", "AnimationInit", true);
+            Patch(h, typeof(SkeletonGraphic), "OnDestroy", "GraphicDestroy", false);
+            Patch(h, typeof(SkeletonAnimation), "OnDestroy", "AnimationDestroy", false);
+        }
+
+        private static void Patch(Harmony h, Type type, string target, string patchName, bool postfix)
+        {
+            try
+            {
+                MethodInfo mi = null;
+                MethodInfo[] all = type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i].Name == target && !all[i].IsAbstract) { mi = all[i]; break; }
+                }
+                if (mi == null) return;
+
+                MethodInfo pm = typeof(ProbePatches).GetMethod(patchName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pm == null) return;
+
+                HarmonyMethod hm = new HarmonyMethod(pm);
+                if (postfix) h.Patch(mi, postfix: hm);
+                else h.Patch(mi, prefix: hm);
+            }
+            catch (Exception e)
+            {
+                if (ProbePlugin.L != null) ProbePlugin.L.LogWarning("[Probe] patch " + target + " skipped: " + e.Message);
+            }
+        }
+
         public static void GraphicInit(SkeletonGraphic __instance)
         {
-            try { if (__instance != null) ProbePlugin.Register(__instance); }
-            catch { }
+            try { if (__instance != null) ProbePlugin.Register(__instance); } catch { }
         }
 
-        [HarmonyPatch(typeof(SkeletonAnimation), "Initialize")]
-        [HarmonyPostfix]
         public static void AnimationInit(SkeletonAnimation __instance)
         {
-            try { if (__instance != null) ProbePlugin.Register(__instance); }
-            catch { }
+            try { if (__instance != null) ProbePlugin.Register(__instance); } catch { }
         }
 
-        // release references when a spine is destroyed, otherwise its skeleton data stays
-        // alive for the rest of the session and makes every Unity asset cleanup slower
-        [HarmonyPatch(typeof(SkeletonGraphic), "OnDestroy")]
-        [HarmonyPrefix]
         public static void GraphicDestroy(SkeletonGraphic __instance)
         {
-            try { ProbePlugin.Unregister(__instance); }
-            catch { }
+            try { ProbePlugin.Unregister(__instance); } catch { }
         }
 
-        [HarmonyPatch(typeof(SkeletonAnimation), "OnDestroy")]
-        [HarmonyPrefix]
         public static void AnimationDestroy(SkeletonAnimation __instance)
         {
-            try { ProbePlugin.Unregister(__instance); }
-            catch { }
+            try { ProbePlugin.Unregister(__instance); } catch { }
         }
     }
 }

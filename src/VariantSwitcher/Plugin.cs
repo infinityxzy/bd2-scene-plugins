@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.10")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.11")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -43,6 +43,7 @@ namespace BDXVariantProbe
         private static Target overridden;
         private static Target pinnedTarget;       // the spine we just switched, keep our choice for a moment
         private static float nextHoldCheck;
+        private static float nextHoldLog;
         private static string pinnedName;
         private static float pinnedUntil;
         private static string defaultAnim;
@@ -222,9 +223,18 @@ namespace BDXVariantProbe
                     {
                         Target p = Make(pinnedTarget.comp);
                         if (p == null) pinnedTarget = null;
-                        else if (CurrentOf(p) != pinnedName)
+                        else
                         {
-                            try { p.State.SetAnimation(0, pinnedName, true); } catch { }
+                            string cur = CurrentOf(p);
+                            if (cur != pinnedName)
+                            {
+                                try { p.State.SetAnimation(0, pinnedName, true); } catch { }
+                                if (Time.unscaledTime >= nextHoldLog)
+                                {
+                                    nextHoldLog = Time.unscaledTime + 1f;
+                                    FileLog("hold reapply: " + cur + " -> " + pinnedName);
+                                }
+                            }
                         }
                     }
                 }

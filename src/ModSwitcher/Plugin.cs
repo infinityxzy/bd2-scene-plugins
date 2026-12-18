@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.1")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.2")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -375,14 +375,26 @@ namespace BDXModSwap
             if (next == current) { Toast("Only one mod for " + key); return; }
 
             // disable every active mod that provides this asset except the chosen one
+            List<string> moved = new List<string>();
             foreach (Entry e in list)
-                if (e.Active && e != next) MoveEntry(e, disabledDir);
+            {
+                if (e.Active && e != next)
+                {
+                    string oldPath = Path.Combine(e.Dir, e.Folder);
+                    MoveEntry(e, disabledDir);
+                    moved.Add(oldPath);
+                    moved.Add(Path.Combine(disabledDir, e.Folder));
+                }
+            }
+            string nextOld = Path.Combine(next.Dir, next.Folder);
             MoveEntry(next, modsDir);
+            moved.Add(nextOld);
+            moved.Add(Path.Combine(modsDir, next.Folder));
 
             Saved[key] = next.Folder;
             SaveState();
 
-            HotRefresh(key, next.Folder);
+            HotRefresh(key, next.Folder, moved);
 
             string msg = key + "  ->  " + next.Folder + "   (" + (idx + 1) + "/" + list.Count + ")";
             Toast(msg);
@@ -425,33 +437,34 @@ namespace BDXModSwap
         private static Component pendingComp;
         private static string pendingAsset;
 
-        private static void HotRefresh(string assetKey, string newFolderName)
+        private static void HotRefresh(string assetKey, string newFolderName, List<string> movedPaths)
         {
             try
             {
-                Type mm = FindType("BrownDustX.ModManager");
-                if (mm == null) { L.LogWarning("[Swap] ModManager type not found"); return; }
-
-                string cacheKey = assetKey.ToLowerInvariant();
-                ClearCacheEntry(mm, "LoadedMods", cacheKey);
-                ClearCacheEntry(mm, "LoadedModfileDatas", cacheKey);
-                ClearCacheEntry(mm, "LoadedSpriteAtlasModfileDatas", cacheKey);
-                ClearCacheEntry(mm, "LoadedModsData", cacheKey);
-                ClearCacheEntry(mm, "PreparedModsData", cacheKey);
-
-                MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (add != null)
+                // BDX 2.41 watches the mods folder, but its watcher keys on the changed file's
+                // parent directory; moving whole folders is not always picked up right. Feed the
+                // moved folder paths into BDX's own watcher set and ask it to reload, so its
+                // caches (including the extra aliases added in 2.41) are updated by BDX itself.
+                Type bdxType = FindType("BrownDustX.BrownDustX");
+                if (bdxType != null)
                 {
-                    string folder = Path.Combine(modsDir, newFolderName);
-                    if (Directory.Exists(folder))
-                        add.Invoke(null, new object[] { folder, new List<string>(), new List<string>(), false });
+                    FieldInfo fInst = bdxType.GetField("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    FieldInfo fDirs = bdxType.GetField("WatcherModifiedDirectories", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    object bdx = fInst != null ? fInst.GetValue(null) : null;
+                    HashSet<string> dirs = fDirs != null ? fDirs.GetValue(null) as HashSet<string> : null;
+                    MethodInfo start = bdxType.GetMethod("StartGetModsCoroutine", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (bdx != null && dirs != null)
+                    {
+                        lock (dirs) { foreach (string p in movedPaths) dirs.Add(p); }
+                        if (start != null) start.Invoke(bdx, new object[] { true, null });
+                    }
+                    else RingLog("BDX watcher API not found");
                 }
 
                 pendingComp = lastGraphic != null ? (Component)lastGraphic : (Component)lastAnimation;
                 pendingAsset = assetKey;
                 if (inst != null && pendingComp != null) inst.StartCoroutine(RebuildCo());
-
-                RingLog("switched: " + assetKey + " -> " + newFolderName);
+                RingLog("switched (BDX reload requested): " + assetKey + " -> " + newFolderName);
             }
             catch (Exception e)
             {
@@ -460,8 +473,38 @@ namespace BDXModSwap
             }
         }
 
+        private static bool GetBdxFlag(string name)
+        {
+            try
+            {
+                Type t = FindType("BrownDustX.BrownDustX");
+                if (t == null) return false;
+                FieldInfo f = t.GetField(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (f == null) return false;
+                object v = f.GetValue(null);
+                return v is bool && (bool)v;
+            }
+            catch { return false; }
+        }
+
         private static IEnumerator RebuildCo()
         {
+            yield return new WaitForEndOfFrame();
+
+            // let the FileSystemWatcher notice the folder move and BDX start its reload
+            yield return new WaitForSecondsRealtime(0.8f);
+
+            float t0 = Time.realtimeSinceStartup;
+            int quiet = 0;
+            while (Time.realtimeSinceStartup - t0 < 30f)
+            {
+                bool running = GetBdxFlag("IsModCoroutineRunning");
+                bool pending = GetBdxFlag("WatcherChangesDetected");
+                if (!running && !pending) { quiet++; if (quiet >= 4) break; }
+                else quiet = 0;
+                yield return new WaitForSecondsRealtime(0.25f);
+            }
+
             yield return new WaitForEndOfFrame();
             yield return new WaitForEndOfFrame();
 
@@ -608,7 +651,7 @@ namespace BDXModSwap
             Patch(h, typeof(SkeletonGraphic), "Initialize", "GraphicInit", true);
             Patch(h, typeof(SkeletonAnimation), "Initialize", "AnimationInit", true);
             Patch(h, typeof(SkeletonGraphic), "OnDestroy", "GraphicDestroy", false);
-            Patch(h, typeof(SkeletonAnimation), "OnDestroy", "AnimationDestroy", false);
+            Patch(h, typeof(SkeletonRenderer), "OnDestroy", "AnimationDestroy", false);
         }
 
         private static void Patch(Harmony h, Type type, string target, string patchName, bool postfix)
@@ -651,7 +694,7 @@ namespace BDXModSwap
             try { ModSwapPlugin.Unregister(__instance); } catch { }
         }
 
-        public static void AnimationDestroy(SkeletonAnimation __instance)
+        public static void AnimationDestroy(SkeletonRenderer __instance)
         {
             try { ModSwapPlugin.Unregister(__instance); } catch { }
         }

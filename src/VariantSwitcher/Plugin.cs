@@ -630,7 +630,7 @@ namespace BDXVariantProbe
             Patch(h, typeof(SkeletonGraphic), "Initialize", "GraphicInit", true);
             Patch(h, typeof(SkeletonAnimation), "Initialize", "AnimationInit", true);
             Patch(h, typeof(SkeletonGraphic), "OnDestroy", "GraphicDestroy", false);
-            Patch(h, typeof(SkeletonAnimation), "OnDestroy", "AnimationDestroy", false);
+            Patch(h, typeof(SkeletonRenderer), "OnDestroy", "AnimationDestroy", false);
         }
 
         private static void Patch(Harmony h, Type type, string target, string patchName, bool postfix)
@@ -673,7 +673,7 @@ namespace BDXVariantProbe
             try { ProbePlugin.Unregister(__instance); } catch { }
         }
 
-        public static void AnimationDestroy(SkeletonAnimation __instance)
+        public static void AnimationDestroy(SkeletonRenderer __instance)
         {
             try { ProbePlugin.Unregister(__instance); } catch { }
         }

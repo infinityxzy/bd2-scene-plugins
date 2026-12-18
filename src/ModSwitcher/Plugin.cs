@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.3")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.4")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -363,6 +363,8 @@ namespace BDXModSwap
                 return;
             }
 
+            if (switching) { Toast("Still switching, please wait"); return; }
+
             Entry current = null;
             foreach (Entry e in list) if (e.Active) { current = e; break; }
 
@@ -394,6 +396,7 @@ namespace BDXModSwap
             Saved[key] = next.Folder;
             SaveState();
 
+            switching = true;
             HotRefresh(key, next.Folder, moved);
 
             string msg = key + "  ->  " + next.Folder + "   (" + (idx + 1) + "/" + list.Count + ")";
@@ -436,6 +439,9 @@ namespace BDXModSwap
         private static ModSwapPlugin inst;
         private static Component pendingComp;
         private static string pendingAsset;
+        private static string pendingFolder;
+        private static List<string> pendingMoved = new List<string>();
+        private static bool switching;
 
         private static void HotRefresh(string assetKey, string newFolderName, List<string> movedPaths)
         {
@@ -470,7 +476,10 @@ namespace BDXModSwap
 
                 pendingComp = lastGraphic != null ? (Component)lastGraphic : (Component)lastAnimation;
                 pendingAsset = assetKey;
+                pendingFolder = newFolderName;
+                pendingMoved = movedPaths != null ? movedPaths : new List<string>();
                 if (inst != null && pendingComp != null) inst.StartCoroutine(RebuildCo());
+                else switching = false;
                 RingLog("switched (BDX reload requested): " + assetKey + " -> " + newFolderName);
             }
             catch (Exception e)
@@ -499,7 +508,7 @@ namespace BDXModSwap
             yield return new WaitForEndOfFrame();
 
             // let the FileSystemWatcher notice the folder move and BDX start its reload
-            yield return new WaitForSecondsRealtime(0.8f);
+            yield return new WaitForSecondsRealtime(1.0f);
 
             float t0 = Time.realtimeSinceStartup;
             int quiet = 0;
@@ -507,7 +516,7 @@ namespace BDXModSwap
             {
                 bool running = GetBdxFlag("IsModCoroutineRunning");
                 bool pending = GetBdxFlag("WatcherChangesDetected");
-                if (!running && !pending) { quiet++; if (quiet >= 4) break; }
+                if (!running && !pending) { quiet++; if (quiet >= 8) break; }
                 else quiet = 0;
                 yield return new WaitForSecondsRealtime(0.25f);
             }
@@ -517,7 +526,12 @@ namespace BDXModSwap
 
             Component comp = pendingComp;
             pendingComp = null;
-            if (comp == null) yield break;
+            if (comp == null) { switching = false; yield break; }
+
+            // check whether BDX's own reload actually picked up the new folder; if not, update
+            // its tables ourselves (keys are removed by folder path, since BDX 2.41 keeps several
+            // alias keys pointing at the same mod folder)
+            try { VerifyBdxTables(); } catch (Exception e) { RingLog("verify bdx failed: " + e.Message); }
 
             try
             {
@@ -545,6 +559,57 @@ namespace BDXModSwap
             {
                 L.LogError("[Swap] rebuild failed: " + e);
                 RingLog("rebuild failed: " + e.Message);
+            }
+            switching = false;
+        }
+
+        private static void VerifyBdxTables()
+        {
+            try
+            {
+                Type mm = FindType("BrownDustX.ModManager");
+                if (mm == null) { RingLog("bdx verify: ModManager not found"); return; }
+                FieldInfo fLM = mm.GetField("LoadedMods", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                IDictionary lm = fLM != null ? fLM.GetValue(null) as IDictionary : null;
+                if (lm == null) { RingLog("bdx verify: LoadedMods not found"); return; }
+
+                string expect = Path.Combine(modsDir, pendingFolder);
+                string active = lm[pendingAsset] as string;
+                RingLog("bdx verify: " + pendingAsset + " -> " + active + " (expect " + expect + ")");
+                if (string.Equals(active, expect, StringComparison.OrdinalIgnoreCase)) return;
+
+                RingLog("bdx reload missed, manual refresh");
+                List<string> keys = new List<string>();
+                foreach (DictionaryEntry kv in lm)
+                {
+                    string k = kv.Key as string;
+                    string v = kv.Value as string;
+                    if (k == null) continue;
+                    if (string.Equals(k, pendingAsset, StringComparison.OrdinalIgnoreCase)) { keys.Add(k); continue; }
+                    if (v == null) continue;
+                    foreach (string mp in pendingMoved)
+                        if (string.Equals(v, mp, StringComparison.OrdinalIgnoreCase)) { keys.Add(k); break; }
+                }
+
+                string[] dicts = { "LoadedMods", "LoadedModfileDatas", "LoadedSpriteAtlasModfileDatas", "LoadedModsData", "PreparedModsData", "InteractionMods" };
+                foreach (string dn in dicts)
+                {
+                    FieldInfo fd = mm.GetField(dn, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    IDictionary d = fd != null ? fd.GetValue(null) as IDictionary : null;
+                    if (d == null) continue;
+                    foreach (string k in keys) { try { d.Remove(k); } catch { } }
+                }
+
+                MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (add != null && Directory.Exists(expect))
+                {
+                    add.Invoke(null, new object[] { expect, new List<string>(), new List<string>(), false });
+                    RingLog("manual AddModFolder ok: " + pendingFolder);
+                }
+            }
+            catch (Exception e)
+            {
+                RingLog("bdx manual refresh failed: " + e.Message);
             }
         }
 

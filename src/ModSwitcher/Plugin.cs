@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.2")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.3")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -456,7 +456,14 @@ namespace BDXModSwap
                     if (bdx != null && dirs != null)
                     {
                         lock (dirs) { foreach (string p in movedPaths) dirs.Add(p); }
-                        if (start != null) start.Invoke(bdx, new object[] { true, null });
+                        // BDX dereferences e.FullPath when fromWatcher is true, so a real event is
+                        // required. Point it at a child of the first moved folder; the resulting
+                        // ModifiedDirectories entry is exactly that folder path.
+                        if (start != null && movedPaths.Count > 0)
+                        {
+                            FileSystemEventArgs ev = new FileSystemEventArgs(WatcherChangeTypes.Changed, movedPaths[0], "x");
+                            start.Invoke(bdx, new object[] { true, ev });
+                        }
                     }
                     else RingLog("BDX watcher API not found");
                 }

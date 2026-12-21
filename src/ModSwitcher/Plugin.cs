@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.4")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.5")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -26,6 +26,8 @@ namespace BDXModSwap
         private static readonly Dictionary<string, List<Entry>> Index = new Dictionary<string, List<Entry>>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, string> Saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static readonly List<string> Ring = new List<string>();
+        private static readonly Dictionary<int, SdaOriginal> Originals = new Dictionary<int, SdaOriginal>();
+        private const string VanillaMarker = "@vanilla";
 
         private const float ToastSeconds = 1.6f;
         private const float ToastFade = 0.4f;
@@ -43,12 +45,20 @@ namespace BDXModSwap
             public bool Active { get { return string.Equals(Dir, modsDir, StringComparison.OrdinalIgnoreCase); } }
         }
 
+        internal class SdaOriginal
+        {
+            public TextAsset SkeletonJSON;
+            public AtlasAssetBase[] AtlasAssets;
+            public float DefaultMix;
+        }
+
         private void Awake()
         {
             L = Logger;
             inst = this;
             try { SwapPatches.Apply(); }
             catch (Exception e) { L.LogError("[Swap] patch failed: " + e); }
+            try { StartCoroutine(SwapPatches.WaitPatchBdx()); } catch { }
             modsDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods");
             disabledDir = Path.Combine(Paths.PluginPath, "BrownDustX", "mods_disabled");
             statePath = Path.Combine(Paths.BepInExRootPath, "BDXModSwap.state.txt");
@@ -263,6 +273,23 @@ namespace BDXModSwap
             catch { }
         }
 
+        internal static void CaptureOriginal(SkeletonDataAsset sda)
+        {
+            try
+            {
+                if (sda == null) return;
+                int id = sda.GetInstanceID();
+                if (Originals.ContainsKey(id)) return;
+                SdaOriginal o = new SdaOriginal();
+                o.SkeletonJSON = sda.skeletonJSON;
+                o.AtlasAssets = sda.atlasAssets;
+                o.DefaultMix = sda.defaultMix;
+                Originals[id] = o;
+                if (L != null) L.LogInfo("[Swap] saved original sda: " + sda.name);
+            }
+            catch { }
+        }
+
         private static string CurrentAssetKey()
         {
             // prefer the visible spine whose asset has the most mod candidates
@@ -342,21 +369,13 @@ namespace BDXModSwap
                 return;
             }
 
-            if (list.Count < 2)
-            {
-                Toast("Only one mod for " + key + "  (" + list[0].Folder + ")");
-                RingLog("switch: single candidate for " + key);
-                return;
-            }
-
             list.Sort(delegate (Entry a, Entry b) { return string.Compare(a.Folder, b.Folder, StringComparison.OrdinalIgnoreCase); });
 
             // drop blocked folders so a mislabelled mod never hijacks another costume
             List<Entry> usable = new List<Entry>();
             foreach (Entry e in list) if (!Blocked.Contains(e.Folder)) usable.Add(e);
-            if (usable.Count < list.Count) list = usable;
 
-            if (list.Count == 0)
+            if (usable.Count == 0)
             {
                 Toast("All candidates blocked for " + key);
                 RingLog("switch: all candidates blocked for " + key);
@@ -366,21 +385,27 @@ namespace BDXModSwap
             if (switching) { Toast("Still switching, please wait"); return; }
 
             Entry current = null;
-            foreach (Entry e in list) if (e.Active) { current = e; break; }
+            foreach (Entry e in usable) if (e.Active) { current = e; break; }
 
-            int idx = current != null ? list.IndexOf(current) : -1;
+            // choices are: all usable mods, then vanilla (no mod for this asset)
+            int total = usable.Count + 1;
+            int idx = current != null ? usable.IndexOf(current) : usable.Count;
             idx += dir;
-            if (idx >= list.Count) idx = 0;
-            if (idx < 0) idx = list.Count - 1;
-            Entry next = list[idx];
+            if (idx >= total) idx = 0;
+            if (idx < 0) idx = total - 1;
+            bool nextIsVanilla = idx == usable.Count;
+            Entry next = nextIsVanilla ? null : usable[idx];
 
-            if (next == current) { Toast("Only one mod for " + key); return; }
-
-            // disable every active mod that provides this asset except the chosen one
+            // disable every active mod that provides this asset except the chosen one;
+            // when vanilla is chosen, disable every active mod
             List<string> moved = new List<string>();
             foreach (Entry e in list)
             {
-                if (e.Active && e != next)
+                // Only move the mod folder currently in use for this asset. When switching
+                // to vanilla that is exactly one folder; for a normal switch it is the
+                // current mod (and the target is moved into mods below).
+                bool disable = e.Active && e != next && (!nextIsVanilla || e == current);
+                if (disable)
                 {
                     string oldPath = Path.Combine(e.Dir, e.Folder);
                     MoveEntry(e, disabledDir);
@@ -388,25 +413,28 @@ namespace BDXModSwap
                     moved.Add(Path.Combine(disabledDir, e.Folder));
                 }
             }
-            string nextOld = Path.Combine(next.Dir, next.Folder);
-            MoveEntry(next, modsDir);
-            moved.Add(nextOld);
-            moved.Add(Path.Combine(modsDir, next.Folder));
+            if (next != null)
+            {
+                string nextOld = Path.Combine(next.Dir, next.Folder);
+                MoveEntry(next, modsDir);
+                moved.Add(nextOld);
+                moved.Add(Path.Combine(modsDir, next.Folder));
+            }
 
-            Saved[key] = next.Folder;
+            Saved[key] = nextIsVanilla ? VanillaMarker : next.Folder;
             SaveState();
 
             switching = true;
-            HotRefresh(key, next.Folder, moved);
+            HotRefresh(key, nextIsVanilla ? null : next.Folder, moved, nextIsVanilla);
 
-            string msg = key + "  ->  " + next.Folder + "   (" + (idx + 1) + "/" + list.Count + ")";
+            string label = nextIsVanilla ? "原版 (Vanilla)" : next.Folder;
+            string msg = key + "  ->  " + label + "   (" + (idx + 1) + "/" + total + ")";
             Toast(msg);
             RingLog(msg);
         }
-
         // ---------- hot swap ----------
 
-        private static Type FindType(string fullName)
+        internal static Type FindType(string fullName)
         {
             Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
             foreach (Assembly a in asms)
@@ -441,9 +469,10 @@ namespace BDXModSwap
         private static string pendingAsset;
         private static string pendingFolder;
         private static List<string> pendingMoved = new List<string>();
+        private static bool pendingVanilla;
         private static bool switching;
 
-        private static void HotRefresh(string assetKey, string newFolderName, List<string> movedPaths)
+        private static void HotRefresh(string assetKey, string newFolderName, List<string> movedPaths, bool toVanilla)
         {
             try
             {
@@ -477,10 +506,11 @@ namespace BDXModSwap
                 pendingComp = lastGraphic != null ? (Component)lastGraphic : (Component)lastAnimation;
                 pendingAsset = assetKey;
                 pendingFolder = newFolderName;
+                pendingVanilla = toVanilla;
                 pendingMoved = movedPaths != null ? movedPaths : new List<string>();
                 if (inst != null && pendingComp != null) inst.StartCoroutine(RebuildCo());
                 else switching = false;
-                RingLog("switched (BDX reload requested): " + assetKey + " -> " + newFolderName);
+                RingLog("switched (BDX reload requested): " + assetKey + " -> " + (toVanilla ? "原版" : newFolderName));
             }
             catch (Exception e)
             {
@@ -526,7 +556,7 @@ namespace BDXModSwap
 
             Component comp = pendingComp;
             pendingComp = null;
-            if (comp == null) { switching = false; yield break; }
+            if (comp == null) { switching = false; pendingVanilla = false; yield break; }
 
             // check whether BDX's own reload actually picked up the new folder; if not, update
             // its tables ourselves (keys are removed by folder path, since BDX 2.41 keeps several
@@ -542,11 +572,26 @@ namespace BDXModSwap
                 else if (a != null) sda = a.skeletonDataAsset;
                 if (sda == null) { RingLog("rebuild skipped: no asset"); yield break; }
 
-                Type sr = FindType("BrownDustX.HarmonyPatches.SpineReplacer");
-                if (sr != null)
+                if (!pendingVanilla)
                 {
-                    MethodInfo rep = sr.GetMethod("ReplaceSpineData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (rep != null) rep.Invoke(null, new object[] { sda, comp.gameObject });
+                    Type sr = FindType("BrownDustX.HarmonyPatches.SpineReplacer");
+                    if (sr != null)
+                    {
+                        MethodInfo rep = sr.GetMethod("ReplaceSpineData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                        if (rep != null) rep.Invoke(null, new object[] { sda, comp.gameObject });
+                    }
+                }
+                else
+                {
+                    SdaOriginal orig;
+                    if (Originals.TryGetValue(sda.GetInstanceID(), out orig))
+                    {
+                        sda.skeletonJSON = orig.SkeletonJSON;
+                        sda.atlasAssets = orig.AtlasAssets != null ? (AtlasAssetBase[])orig.AtlasAssets.Clone() : null;
+                        sda.defaultMix = orig.DefaultMix;
+                        RingLog("vanilla restored original sda: " + sda.name);
+                    }
+                    else RingLog("vanilla FAILED: no original snapshot for " + sda.name);
                 }
 
                 sda.Clear();
@@ -561,6 +606,7 @@ namespace BDXModSwap
                 RingLog("rebuild failed: " + e.Message);
             }
             switching = false;
+            pendingVanilla = false;
         }
 
         private static void VerifyBdxTables()
@@ -573,12 +619,13 @@ namespace BDXModSwap
                 IDictionary lm = fLM != null ? fLM.GetValue(null) as IDictionary : null;
                 if (lm == null) { RingLog("bdx verify: LoadedMods not found"); return; }
 
-                string expect = Path.Combine(modsDir, pendingFolder);
+                bool toVanilla = pendingVanilla;
+                string expect = (!toVanilla && !string.IsNullOrEmpty(pendingFolder)) ? Path.Combine(modsDir, pendingFolder) : null;
                 string active = lm[pendingAsset] as string;
-                RingLog("bdx verify: " + pendingAsset + " -> " + active + " (expect " + expect + ")");
-                if (string.Equals(active, expect, StringComparison.OrdinalIgnoreCase)) return;
+                RingLog("bdx verify: " + pendingAsset + " -> " + (active != null ? active : "<none>") + " (expect " + (expect != null ? expect : "原版") + ")");
+                if (!toVanilla && string.Equals(active, expect, StringComparison.OrdinalIgnoreCase)) return;
 
-                RingLog("bdx reload missed, manual refresh");
+                RingLog(toVanilla ? "bdx vanilla cleanup" : "bdx reload missed, manual refresh");
                 List<string> keys = new List<string>();
                 foreach (DictionaryEntry kv in lm)
                 {
@@ -600,11 +647,14 @@ namespace BDXModSwap
                     foreach (string k in keys) { try { d.Remove(k); } catch { } }
                 }
 
-                MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (add != null && Directory.Exists(expect))
+                if (!toVanilla)
                 {
-                    add.Invoke(null, new object[] { expect, new List<string>(), new List<string>(), false });
-                    RingLog("manual AddModFolder ok: " + pendingFolder);
+                    MethodInfo add = mm.GetMethod("AddModFolder", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (add != null && expect != null && Directory.Exists(expect))
+                    {
+                        add.Invoke(null, new object[] { expect, new List<string>(), new List<string>(), false });
+                        RingLog("manual AddModFolder ok: " + pendingFolder);
+                    }
                 }
             }
             catch (Exception e)
@@ -663,6 +713,11 @@ namespace BDXModSwap
                 {
                     List<Entry> list;
                     if (!Index.TryGetValue(kv.Key, out list)) continue;
+                    if (string.Equals(kv.Value, VanillaMarker, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (Entry e in list) if (e.Active) MoveEntry(e, disabledDir);
+                        continue;
+                    }
                     Entry want = null;
                     foreach (Entry e in list)
                         if (string.Equals(e.Folder, kv.Value, StringComparison.OrdinalIgnoreCase)) { want = e; break; }
@@ -720,10 +775,106 @@ namespace BDXModSwap
         internal static void Apply()
         {
             Harmony h = new Harmony("dsh.bdx.modswap.patches");
-            Patch(h, typeof(SkeletonGraphic), "Initialize", "GraphicInit", true);
-            Patch(h, typeof(SkeletonAnimation), "Initialize", "AnimationInit", true);
+            PatchInit(h, typeof(SkeletonGraphic), "Initialize", "GraphicCapture", "GraphicInit");
+            PatchInit(h, typeof(SkeletonAnimation), "Initialize", "AnimationCapture", "AnimationInit");
             Patch(h, typeof(SkeletonGraphic), "OnDestroy", "GraphicDestroy", false);
             Patch(h, typeof(SkeletonRenderer), "OnDestroy", "AnimationDestroy", false);
+        }
+
+        private static void PatchInit(Harmony h, Type type, string target, string prefixName, string postfixName)
+        {
+            try
+            {
+                MethodInfo mi = null;
+                MethodInfo[] all = type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (all[i].Name == target && !all[i].IsAbstract) { mi = all[i]; break; }
+                }
+                if (mi == null) return;
+                MethodInfo pre = typeof(SwapPatches).GetMethod(prefixName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                MethodInfo post = typeof(SwapPatches).GetMethod(postfixName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pre == null || post == null) return;
+                HarmonyMethod hpre = new HarmonyMethod(pre);
+                hpre.priority = 0; // capture the untouched asset before BrownDustX replaces it
+                HarmonyMethod hpost = new HarmonyMethod(post);
+                h.Patch(mi, prefix: hpre, postfix: hpost);
+            }
+            catch (Exception e)
+            {
+                if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogWarning("[Swap] init patch " + target + " skipped: " + e.Message);
+            }
+        }
+
+        private static bool bdxCapturePatched;
+        private static Harmony bdxCaptureHarmony;
+
+        internal static bool TryPatchBdxReplace()
+        {
+            if (bdxCapturePatched) return true;
+            try
+            {
+                Type sr = ModSwapPlugin.FindType("BrownDustX.HarmonyPatches.SpineReplacer");
+                if (sr == null) return false;
+                MethodInfo mi = null;
+                foreach (MethodInfo m in sr.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    if (m.Name == "ReplaceSpineData" && m.GetParameters().Length == 2) { mi = m; break; }
+                }
+                if (mi == null) return false;
+                MethodInfo pre = typeof(SwapPatches).GetMethod("BdxReplaceCapture", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pre == null) return false;
+                if (bdxCaptureHarmony == null) bdxCaptureHarmony = new Harmony("dsh.bdx.modswap.bdxcapture");
+                HarmonyMethod hm = new HarmonyMethod(pre);
+                hm.priority = 0;
+                bdxCaptureHarmony.Patch(mi, prefix: hm);
+                bdxCapturePatched = true;
+                if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogInfo("[Swap] hooked BDX ReplaceSpineData");
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool introCapturePatched;
+        private static Harmony introCaptureHarmony;
+
+        internal static bool TryPatchBdxIntro()
+        {
+            if (introCapturePatched) return true;
+            try
+            {
+                Type iu = ModSwapPlugin.FindType("BrownDustX.HarmonyPatches.IntroUIUtils");
+                if (iu == null) return false;
+                MethodInfo mi = null;
+                foreach (MethodInfo m in iu.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    var ps = m.GetParameters();
+                    if (m.Name == "ReplaceSpine" && ps.Length == 3 && ps[0].ParameterType == typeof(SkeletonGraphic)) { mi = m; break; }
+                }
+                if (mi == null) return false;
+                MethodInfo pre = typeof(SwapPatches).GetMethod("BdxIntroCapture", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (pre == null) return false;
+                if (introCaptureHarmony == null) introCaptureHarmony = new Harmony("dsh.bdx.modswap.introcapture");
+                HarmonyMethod hm = new HarmonyMethod(pre);
+                hm.priority = 0;
+                introCaptureHarmony.Patch(mi, prefix: hm);
+                introCapturePatched = true;
+                if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogInfo("[Swap] hooked BDX IntroUIUtils");
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static IEnumerator WaitPatchBdx()
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                bool a = TryPatchBdxReplace();
+                bool b = TryPatchBdxIntro();
+                if (a && b) yield break;
+                yield return new WaitForSecondsRealtime(0.5f);
+            }
+            if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogWarning("[Swap] BDX capture hooks missing; replacer=" + (TryPatchBdxReplace() ? "ok" : "no") + " intro=" + (TryPatchBdxIntro() ? "ok" : "no"));
         }
 
         private static void Patch(Harmony h, Type type, string target, string patchName, bool postfix)
@@ -749,6 +900,26 @@ namespace BDXModSwap
             {
                 if (ModSwapPlugin.L != null) ModSwapPlugin.L.LogWarning("[Swap] patch " + target + " skipped: " + e.Message);
             }
+        }
+
+        public static void GraphicCapture(SkeletonGraphic __instance)
+        {
+            try { ModSwapPlugin.CaptureOriginal(__instance.skeletonDataAsset); } catch { }
+        }
+
+        public static void AnimationCapture(SkeletonAnimation __instance)
+        {
+            try { ModSwapPlugin.CaptureOriginal(__instance.skeletonDataAsset); } catch { }
+        }
+
+        public static void BdxReplaceCapture(SkeletonDataAsset __0)
+        {
+            try { ModSwapPlugin.CaptureOriginal(__0); } catch { }
+        }
+
+        public static void BdxIntroCapture(SkeletonGraphic __0)
+        {
+            try { ModSwapPlugin.CaptureOriginal(__0.skeletonDataAsset); } catch { }
         }
 
         public static void GraphicInit(SkeletonGraphic __instance)

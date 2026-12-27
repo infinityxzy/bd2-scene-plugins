@@ -147,6 +147,8 @@ BepInEx\BDXModSwap.log              last 10 operations
 
 If a mod is paired incorrectly (e.g. the author packed assets under a different asset name), add its folder name to the blocklist and it will never be moved into `mods`.
 
+At startup, the remembered folder is restored only when no mod is active for that asset. If a mod is already enabled there (for example after you install or enable a newer version), the plugin leaves it alone.
+
 ## Notes
 
 - Only first-level folders under `mods` / `mods_disabled` are moved; nested subfolders are scanned but the outer folder is the unit

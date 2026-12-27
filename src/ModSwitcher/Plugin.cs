@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.5")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.6")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -713,19 +713,22 @@ namespace BDXModSwap
                 {
                     List<Entry> list;
                     if (!Index.TryGetValue(kv.Key, out list)) continue;
+
+                    // Never move an already-enabled mod out at startup. If another mod is
+                    // active for this asset, the user or the mod manager has made a newer
+                    // choice and that choice wins. Only restore the remembered folder when
+                    // nothing is enabled for this asset.
+                    bool anyActive = false;
+                    foreach (Entry e in list) if (e.Active) { anyActive = true; break; }
+                    if (anyActive) continue;
+
                     if (string.Equals(kv.Value, VanillaMarker, StringComparison.OrdinalIgnoreCase))
-                    {
-                        foreach (Entry e in list) if (e.Active) MoveEntry(e, disabledDir);
                         continue;
-                    }
+
                     Entry want = null;
                     foreach (Entry e in list)
                         if (string.Equals(e.Folder, kv.Value, StringComparison.OrdinalIgnoreCase)) { want = e; break; }
-                    if (want == null) continue;
-
-                    foreach (Entry e in list)
-                        if (e.Active && e != want) MoveEntry(e, disabledDir);
-                    if (!want.Active) MoveEntry(want, modsDir);
+                    if (want != null) MoveEntry(want, modsDir);
                 }
             }
             catch (Exception e) { L.LogWarning("[Swap] apply state failed: " + e.Message); }

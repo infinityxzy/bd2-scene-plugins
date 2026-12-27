@@ -163,7 +163,7 @@ BepInEx\BDXModSwap.blocklist.txt    每行一个文件夹名，永不参与自�
 BepInEx\BDXModSwap.log              最近 10 次操作
 ```
 
-状态文件让插件在下次启动时自动把选中的 mod 放回 `mods`。
+启动时只会在该资源**没有任何启用的 mod** 时才把记录里的 mod 放回 `mods`；如果已经有 mod 启用（包括你在管理器里换的新 mod），插件不会覆盖它。
 
 如果某个 mod 被错误配对（例如作者把素材按别的资源名打包），把它的**文件夹名**写进 blocklist 即可，它就不会再被移进 `mods`。
 

@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.7")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.8")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -294,7 +294,8 @@ namespace BDXModSwap
         {
             // prefer the visible spine whose asset has the most mod candidates
             string best = null;
-            int bestCand = -1, bestScore = -1;
+            int bestCand = -1, bestScore = int.MinValue;
+            bool bestActive = false;
             lastGraphic = null;
             lastAnimation = null;
 
@@ -315,10 +316,20 @@ namespace BDXModSwap
                 List<Entry> list;
                 if (key != null && Index.TryGetValue(key, out list)) cand = list.Count;
                 int sc = Score(c);
+                Behaviour behaviour = c as Behaviour;
+                bool active = c.gameObject.activeInHierarchy && (behaviour == null || behaviour.enabled);
 
-                if (cand > bestCand || (cand == bestCand && sc > bestScore))
+                // Pick the spine that is actually on screen. Previously we picked the spine
+                // with the most mod candidates, which could select a hidden spine left over
+                // from a previous screen (e.g. char003801 while the dating19 screen is open).
+                bool better;
+                if (active != bestActive) better = active;
+                else if (sc != bestScore) better = sc > bestScore;
+                else better = cand > bestCand;
+
+                if (better)
                 {
-                    bestCand = cand; bestScore = sc; best = key;
+                    bestActive = active; bestCand = cand; bestScore = sc; best = key;
                     lastGraphic = g; lastAnimation = a;
                 }
             }

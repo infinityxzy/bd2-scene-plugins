@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXVariantProbe
 {
-    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.11")]
+    [BepInPlugin("dsh.bdx.variantprobe", "切换差分插件", "1.0.12")]
     public class ProbePlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;

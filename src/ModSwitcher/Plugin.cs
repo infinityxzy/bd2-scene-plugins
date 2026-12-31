@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace BDXModSwap
 {
-    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.6")]
+    [BepInPlugin("dsh.bdx.modswap", "BDX Mod Swap", "0.1.7")]
     public class ModSwapPlugin : BaseUnityPlugin
     {
         internal static ManualLogSource L;
@@ -476,29 +476,56 @@ namespace BDXModSwap
         {
             try
             {
-                // BDX 2.41 watches the mods folder, but its watcher keys on the changed file's
-                // parent directory; moving whole folders is not always picked up right. Feed the
-                // moved folder paths into BDX's own watcher set and ask it to reload, so its
-                // caches (including the extra aliases added in 2.41) are updated by BDX itself.
+                // Tell BrownDustX which folders changed and start its own reload coroutine.
+                // The watcher API changed in BDX 2.42: OnModsFolderChanged(HashSet<string>) sets
+                // the pending flag/directories, and the coroutine method now takes no arguments.
+                // The old 2.41 signature (bool, FileSystemEventArgs) is kept as a fallback.
                 Type bdxType = FindType("BrownDustX.BrownDustX");
                 if (bdxType != null)
                 {
                     FieldInfo fInst = bdxType.GetField("Instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                     FieldInfo fDirs = bdxType.GetField("WatcherModifiedDirectories", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                    FieldInfo fFlag = bdxType.GetField("WatcherChangesDetected", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                     object bdx = fInst != null ? fInst.GetValue(null) : null;
                     HashSet<string> dirs = fDirs != null ? fDirs.GetValue(null) as HashSet<string> : null;
+                    MethodInfo onChanged = bdxType.GetMethod("OnModsFolderChanged", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                     MethodInfo start = bdxType.GetMethod("StartGetModsCoroutine", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (bdx != null && dirs != null)
+                    bool notified = false;
+                    if (bdx != null)
                     {
-                        lock (dirs) { foreach (string p in movedPaths) dirs.Add(p); }
-                        // BDX dereferences e.FullPath when fromWatcher is true, so a real event is
-                        // required. Point it at a child of the first moved folder; the resulting
-                        // ModifiedDirectories entry is exactly that folder path.
+                        if (onChanged != null)
+                        {
+                            ParameterInfo[] ops = onChanged.GetParameters();
+                            if (ops.Length == 1 && ops[0].ParameterType == typeof(HashSet<string>))
+                            {
+                                HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (string p in movedPaths) set.Add(p);
+                                onChanged.Invoke(null, new object[] { set });
+                                notified = true;
+                            }
+                        }
+                        if (!notified && dirs != null)
+                        {
+                            lock (dirs) { foreach (string p in movedPaths) dirs.Add(p); }
+                            if (fFlag != null) fFlag.SetValue(null, true);
+                            notified = true;
+                        }
                         if (start != null && movedPaths.Count > 0)
                         {
-                            FileSystemEventArgs ev = new FileSystemEventArgs(WatcherChangeTypes.Changed, movedPaths[0], "x");
-                            start.Invoke(bdx, new object[] { true, ev });
+                            ParameterInfo[] sp = start.GetParameters();
+                            if (sp.Length == 0)
+                            {
+                                start.Invoke(bdx, new object[0]);
+                            }
+                            else
+                            {
+                                // BDX 2.41 dereferences e.FullPath when fromWatcher is true.
+                                FileSystemEventArgs ev = new FileSystemEventArgs(WatcherChangeTypes.Changed, movedPaths[0], "x");
+                                start.Invoke(bdx, new object[] { true, ev });
+                            }
                         }
+                        else if (start == null) RingLog("BDX StartGetModsCoroutine not found");
+                        if (!notified) RingLog("BDX watcher API not found");
                     }
                     else RingLog("BDX watcher API not found");
                 }
@@ -514,6 +541,7 @@ namespace BDXModSwap
             }
             catch (Exception e)
             {
+                switching = false;
                 L.LogError("[Swap] refresh failed: " + e);
                 RingLog("refresh failed: " + e.Message);
             }
